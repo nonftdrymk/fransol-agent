@@ -54,11 +54,11 @@ INTENT_MIN_SIM = 0.5  # 임베딩 질문 유형 판단의 최소 유사도
 def _intent(msg):
     """질문 유형: 키워드가 있으면 키워드로, 없으면 임베딩(뜻이 가까운 예시 문장)으로 판단."""
     n = T._norm(msg)
-    if any(w in n for w in ["리뷰", "별점", "평점"]) and not ("등록현황" in n or "플레이스" in n):
+    if any(w in n for w in ["리뷰", "별점", "평점", "평판", "후기", "악플", "불만", "칭찬", "반응", "별 하나", "1점", "화났"]):
         return "review", "keyword"
     if any(w in n for w in ["qsc", "점검", "심사", "청결점수", "위생점수"]):
         return "qsc", "keyword"
-    if "레시피" in n or "만드는" in n:
+    if "레시피" in n or "만드는" in n or "만들어" in n:
         return "recipe", "keyword"
     if "매뉴얼" in n or "가이드" in n:
         return "manual", "keyword"
