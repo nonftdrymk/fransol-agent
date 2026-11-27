@@ -91,13 +91,16 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role):
         lines = [f"**{label}({st['period']}) 리뷰 {st['total_reviews']}건** 기준" + (f" · {shop}" if shop else ", 평점 낮은 매장 순이에요.")]
         for i, r in enumerate(st["worst_first"][:3], 1):
             issue = ", ".join(f"{k} {v}건" for k, v in r["issue_counts"].items()) or "특이사항 없음"
-            lines.append(f"{i}. **{r['shop']}** 평균 ★{r['avg_rating']} · AI 스코어 {r['avg_ai_score']} · 부정 {r['negative']}/{r['reviews']}건"
+            rating_txt = f"평균 ★{r['avg_rating']}" if r['avg_rating'] is not None else "별점 미제공"
+            missing_note = f" · 별점 누락 {r['rating_missing']}건" if r.get("rating_missing") else ""
+            lines.append(f"{i}. **{r['shop']}** {rating_txt} · AI 스코어 {r['avg_ai_score']} · 부정 {r['negative']}/{r['reviews']}건{missing_note}"
                          + (f" (답글 미작성 {r['unanswered_negative']})" if r["unanswered_negative"] else ""))
             lines.append(f"   - 불만 카테고리: {issue}")
             if r["sample_negative"]:
                 lines.append(f"   - \"{r['sample_negative'][0]}\"")
         worst = st["worst_first"][0]
-        if worst["top_issues"] and worst["avg_rating"] < 3.5:
+        worst_rating = worst["avg_rating"] if worst["avg_rating"] is not None else 99
+        if worst["top_issues"] and worst_rating < 3.5:
             g, manual = REVIEW_GUIDE.get(worst["top_issues"][0], ("", None))
             lines.append(f"\n**지침** · {worst['shop']}: {g}")
             if manual:
