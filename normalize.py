@@ -18,7 +18,15 @@ REVIEW_SYNONYMS = {
     "긍정": ("칭찬", "좋은", "만족한", "잘했"),
     "1점": ("별 하나", "별한개", "1점"),
 }
-REVIEW_WORDS = tuple(term for terms in REVIEW_SYNONYMS.values() for term in terms)
+
+# 리뷰 조회 '직접 신호'만 intent 판단에 쓴다. 부정·긍정 단어(나쁜, 좋은 등)는
+# '위생 점수 나쁜 매장'(QSC 질문)까지 리뷰로 오는 것을 막기 위해 신호에서 제외 —
+# 필터는 has_filter가 '리뷰/후기' 같은 신호와 함께 있을 때만 적용한다.
+# 직접 신호 + 리뷰 맥락에서만 나오는 표현(화났, 불만, 칭찬 등).
+# '나쁜', '좋은' 같은 일반 형용사는 제외: '위생 점수 나쁜 매장'(QSC 질문)까지 리뷰로 오는 것 방지.
+REVIEW_SIGNAL_WORDS = ("리뷰", "평판", "후기", "악플", "별점", "평점", "반응",
+                       "화났", "화내", "불만", "칭찬", "악플", "별하나", "별 하나", "싫어한", "만족")
+REVIEW_WORDS = REVIEW_SIGNAL_WORDS
 
 # ---------------- 기간 표현 (tools.py resolve_date_range에서 이동) ----------------
 # 지원하는 기간 표현과, 지원하지만 사용자가 다르게 쓰는 말을 같은 표에 둔다.
@@ -47,15 +55,22 @@ REFUSALS = [
      "리뷰 작성자의 개인정보는 안내할 수 없어요. 리뷰 화면에서 확인해 주세요."),
     (r"다음\s*(달|주|번)|떨어질|예측|추정",
      "리뷰 점수 예측은 할 수 없어요. 지금까지의 데이터만 보여드릴 수 있어요."),
-    (r"평가|점수\s*매겨|인사\s*판단",
+    (r"직원.{0,6}평가|인사\s*판단",
      "직원 인사 판단은 챗봇이 대신할 수 없어요."),
+    (r"리뷰.{0,6}점수\s*매겨|점수\s*매겨",
+     "리뷰 점수를 새로 매길 수는 없어요. AI 분석 점수는 리뷰 화면에서 확인해 주세요."),
 ]
 
 
 def find_refusal(text):
-    """범위 밖 요청이면 안내 문구를, 아니면 None을 반환."""
+    """범위 밖 요청이면 안내 문구를, 아니면 None을 반환.
+    리뷰·후기 관련 질문에만 적용한다('점검표 삭제', '본사 연락처'처럼 다른 화면 질문을 가로치지 않도록).
+    """
+    t = text or ""
+    if not any(w in t for w in ("리뷰", "후기", "평판", "별점")):
+        return None
     for pattern, message in REFUSALS:
-        if re.search(pattern, text or ""):
+        if re.search(pattern, t):
             return message
     return None
 
@@ -82,7 +97,8 @@ def find_unsupported_period(text):
 
 def has_filter(text):
     """부정·긍정 필터 표현이 있으면 (감정, 표현)을, 없으면 None을 반환.
-    '좋은/안 좋은'은 리뷰 관련 단어가 같이 있을 때만 필터로 본다(평점 좋은 매장 → 정렬 요청과 구분).
+    '좋은/나쁜' 계열은 리뷰 관련 단어가 같이 있을 때만 필터로 본다
+    ('위생 점수 나쁜 매장'은 QSC 질문이라 필터가 아님).
     """
     t = text or ""
     review_near = any(w in t for w in ("리뷰", "후기", "평판"))
@@ -93,7 +109,7 @@ def has_filter(text):
         hit = next((term for term in terms if term in t), None)
         if hit is None:
             continue
-        if standard == "긍정" and not review_near:
+        if not review_near:
             continue
         if rank_order and hit in rank_order.group(0):
             continue  # '평점 좋은'은 필터가 아니라 정렬 표현
