@@ -87,9 +87,11 @@ def _sroberta_intent(msg, normalized, is_where, query_vector):
     menu = T.literal_menu(msg)
     if keyword is None and menu and any(T._norm(term) == normalized for term in (menu["name"], *menu["keywords"])):
         return "screen", "keyword"
-    if any(word in normalized for word in ("매뉴얼", "가이드", "가게문닫", "매장문닫", "매장열기전", "영업마감때")):
+    if any(word in normalized for word in ("매뉴얼", "가이드", "가게문닫", "매장문닫", "매장열기전", "영업마감때",
+                                          "체크리스트", "문열", "문닫", "영업시작", "마감할일", "닫기전", "청소", "응대")):
         return "manual", "keyword"
-    if keyword == "review" and (any(word in normalized for word in ("매장", "지점", "고객", "손님", "프랜솔")) or T.find_shop(msg)):
+    if keyword == "review":
+        # '최근 3개월 리뷰'처럼 리뷰 단어만으로도 리뷰 조회로 본다 (기간·매장 조건은 뒤에서 처리)
         return keyword, "keyword"
     if keyword == "qsc" and ("qsc" in normalized or "매장점검" in normalized or T.find_shop(msg)
                              or ("매장" in normalized and any(word in normalized for word in ("위생점수", "청결점수", "심사점수")))):
@@ -108,6 +110,10 @@ def _sroberta_intent(msg, normalized, is_where, query_vector):
 
 def _rule(msg, brand_id, role=T.DEFAULT_ROLE):
     n = T._norm(msg)
+    # 범위 밖 요청(삭제·숨김·연락처·예측)은 질문 유형 판단보다 먼저 확인: 임베딩이 의도를 다르게 분류해도 거절 안내가 유지되도록
+    refusal = N.find_refusal(msg)
+    if refusal:
+        return {"answer": refusal, "mode": "rule", "intent": "refusal (normalize)"}
     query_vector = E.encode_query(msg) if E.available() else None
     if query_vector is not None and E.MODEL_NAME == E.SROBERTA:
         location_words = ("어디", "화면", "페이지", "위치", "링크", "메뉴경로", "사이드바", "확인하고싶", "보내려면")

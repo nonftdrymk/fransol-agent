@@ -275,7 +275,10 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
     if kind in ("any", "recipe"):
         emb = _emb_scores("recipe", _recipe_texts, query, query_vector)
         for r in RECIPES:
-            s = _kw(_score(query, [r["title"], *r["aliases"]]), emb) + emb.get(r["id"], 0)
+            kw = _score(query, [r["title"], *r["aliases"]])
+            # 키워드 히트가 전혀 없는 후보(없는 메뉴 '오렌지라떼')는 임베딩 상대점수만으로 답하지 않는다.
+            # '가장 비슷한 메뉴'로 대신 답하면 사용자가 등록된 메뉴로 착각할 수 있음 (동의어 규칙 3)
+            s = (_kw(kw, emb) + emb.get(r["id"], 0)) if kw >= 3 else 0.0
             if s >= 1.5:
                 hits.append((s, {"kind": "recipe", "id": r["id"], "title": r["title"],
                                  "category": f'{r["category1"]} > {r["category2"]}', "label": r["label"],
