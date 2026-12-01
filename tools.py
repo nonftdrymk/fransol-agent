@@ -451,7 +451,7 @@ def _body_common_words(query_words, item):
 
 
 def manual_detail(query, hit, query_vector=None):
-    """관련 매뉴얼을 찾은 뒤, 요청한 종류의 기준을 뒷받침하는 단일 본문 항목을 찾는다."""
+    """관련 매뉴얼을 찾은 뒤, 요청한 종류의 기준을 뒷받침하는 본문 항목을 찾는다."""
     details = [(label, value) for label, question, value in _MANUAL_DETAIL_TYPES if re.search(question, query)]
     materials = _MANUAL_MATERIAL.findall(query)
     if not details and not materials:
@@ -460,25 +460,34 @@ def manual_detail(query, hit, query_vector=None):
     label = "·".join([name for name, _ in details] + (["사용 조건"] if materials else []))
     subject_words = re.findall(r"[가-힣]{2,}", query)
     actions = [action for action in _MANUAL_ACTIONS if re.search(action, query)]
+    title_matches = {
+        word for word in re.findall(r"[가-힣]{2,}", hit["title"])
+        if any(query_word.startswith(word) for query_word in subject_words)
+    }
     candidates = []
     for index, item in enumerate(hit["body"]):
         common = _body_common_words(subject_words, item)
-        if not common or not all(re.search(value, item) for _, value in details):
+        if not all(re.search(value, item) for _, value in details):
             continue
         if not all(re.search(action, item) for action in actions):
+            continue
+        # 본문에 작업 대상이 생략된 경우 제목으로 보완하되 같은 작업이 본문에도 있어야 한다.
+        if not common and not (title_matches and actions):
             continue
         if not all(_norm(material) in _norm(item) for material in materials):
             continue
         candidates.append((len(common), index, item))
     if not candidates:
-        return label, None
+        return label, []
+    if not any(candidate[0] for candidate in candidates):
+        return label, [candidate[2] for candidate in candidates]
 
     if query_vector is not None and E.MODEL_NAME == E.SROBERTA:
         scores = _manual_body_index().scores(query_vector)
         candidates.sort(key=lambda candidate: (candidate[0], scores.get((hit["id"], candidate[1]), -1)), reverse=True)
     else:
         candidates.sort(key=lambda candidate: candidate[0], reverse=True)
-    return label, candidates[0][2]
+    return label, [candidates[0][2]]
 
 
 def _manual_body_index():

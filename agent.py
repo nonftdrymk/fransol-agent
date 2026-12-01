@@ -474,9 +474,10 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *,
                 if detail:
                     label, evidence = detail
                     if evidence:
-                        lines.append(f"**근거 항목** · {evidence}")
+                        lines.extend(f"**근거 항목** · {item}" for item in evidence)
                     else:
-                        lines.append(f"등록된 매뉴얼 본문에서 요청하신 **{label}** 기준을 확인할 수 없어요.")
+                        lines.append(f"요청하신 **{label}**에 바로 대응하는 항목을 특정하지 못했어요. 아래는 등록된 매뉴얼 본문 전체예요.")
+                        lines.extend(f"- {item}" for item in h["body"])
                 else:
                     if h.get("body_evidence"):
                         lines.append(f"**관련 항목** · {h['body_evidence']}")
