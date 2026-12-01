@@ -284,7 +284,7 @@ def is_checklist_prompt(text):
 def operating_phase(subject):
     if re.search(r"개점|오픈|영업(?:을)?시작|영업전|(?:문|가게)(?:을)?(?:열|여는)", subject):
         return "오픈"
-    if re.search(r"폐점|마감|퇴근|영업(?:이|을)?(?:종료|끝|마치)|문(?:을)?닫|근무(?:를)?마치", subject):
+    if re.search(r"폐점|마감|퇴근|영업(?:이|을)?(?:종료|끝|마치)|(?:문|가게|매장)(?:을)?(?:오늘|내일)?닫|근무(?:를)?마치", subject):
         return "마감"
     return None
 

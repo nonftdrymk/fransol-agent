@@ -223,7 +223,7 @@ def _rule(msg, brand_id, role=T.DEFAULT_ROLE, intent=None):
         out = {"answer": "어떤 작업을 원하시는지 조금 더 알려 주세요. 프랜솔에서 조회할 매장, 레시피, 매뉴얼 또는 메뉴 이름을 알려 주시면 찾아볼게요.", "mode": "rule"}
     else:
         out = _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector)
-    out["intent"] = f"{intent or '-'} ({how})"
+    out.setdefault("intent", f"{intent or '-'} ({how})")
     out["search"] = "embedding" if query_vector is not None else "keyword"
     out["role"] = role
     return out
@@ -452,7 +452,18 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *,
                 lines += [f"{i}. {s}" for i, s in enumerate(h["steps"], 1)]
                 lines.append(_link("레시피 화면에서 보기", h["path"]))
             else:
-                lines = [f"**{h['title']}** ({h['category']})" + (f" · {h['label']}" if h.get("label") else "")] + [f"- {b}" for b in h["body"]]
+                lines = [f"**{h['title']}** ({h['category']})" + (f" · {h['label']}" if h.get("label") else "")]
+                detail = T.manual_detail(msg, h, query_vector)
+                if detail:
+                    label, evidence = detail
+                    if evidence:
+                        lines.append(f"**근거 항목** · {evidence}")
+                    else:
+                        lines.append(f"등록된 매뉴얼 본문에서 요청하신 **{label}** 기준을 확인할 수 없어요.")
+                else:
+                    if h.get("body_evidence"):
+                        lines.append(f"**관련 항목** · {h['body_evidence']}")
+                    lines.extend(f"- {item}" for item in h["body"])
                 lines.append(_link("매뉴얼 열기", h["path"]))
             others = [x["title"] for x in hits[1:]]
             if others:
@@ -471,6 +482,11 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *,
     else:
         screens = T.find_screen(msg, brand_id, role=role, query_vector=query_vector)
     if isinstance(screens, dict) and screens.get("uncertain"):
+        if query_vector is not None and intent == "screen":
+            hits = T.search_docs(msg, "manual", brand_id, role=role, query_vector=query_vector)
+            if hits and hits[0].get("body_evidence"):
+                return _rule_answer(msg, n, False, "manual", brand_id, role, query_vector, document_hits=hits) | {
+                    "intent": "manual (body evidence)"}
         return {"answer": "어떤 프랜솔 화면을 찾으시나요? 메뉴 이름이나 하려는 작업을 조금 더 구체적으로 알려 주세요.", "mode": "rule"}
     if isinstance(screens, dict):  # 가장 잘 맞는 메뉴가 권한 밖
         d = screens["denied"]
