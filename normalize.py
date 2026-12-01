@@ -153,3 +153,35 @@ def review_signal(text):
     """리뷰 조회 신호 단어를 반환(없으면 None). agent._intent와 tools._score가 같이 쓴다."""
     t = text or ""
     return next((term for term in REVIEW_WORDS if term in t), None)
+
+
+# 문서 제목·별칭 조회에서만 사용하는 질문 바깥 표현이다.
+_DOCUMENT_LABELS = {"레시피": "recipe", "렛시피": "recipe", "recipe": "recipe",
+                    "매뉴얼": "manual", "가이드": "manual", "manual": "manual"}
+_DOCUMENT_LABEL = re.compile(r"^(레시피|렛시피|recipe|매뉴얼|가이드|manual)|(레시피|렛시피|recipe|매뉴얼|가이드|manual)$")
+_DOCUMENT_REQUEST = re.compile(
+    r"^(?:혹시|아침에)|(?:(?:좀)?알려(?:주실수있을까요|주실수있나요|주세요|줘|줄래)|"
+    r"보여(?:주세요|줘|줄래)|찾아(?:주세요|줘)|"
+    r"만들어(?:주세요|줘)|어떻게만들(?:어야해|어|지)|어떻게만드(?:는지|나요)|어떻게해|만드는(?:법|방법)|제조법|"
+    r"몇샷(?:이야|들어가)|물얼마나넣어|뭐해야돼|뭐부터해|할일|방법|부탁해요|부탁해)$"
+)
+_RECIPE_SIZE = re.compile(r"\b[RSML]\b", re.IGNORECASE | re.ASCII)
+
+
+def has_document_label(subject):
+    return any(label in subject for label in _DOCUMENT_LABELS)
+
+
+def document_subject(text):
+    """요청어를 양 끝에서만 제거하고, 문서 종류와 명시된 사이즈를 따로 반환한다."""
+    sizes = tuple(dict.fromkeys(match.upper() for match in _RECIPE_SIZE.findall(text)))
+    subject = re.sub(r"[\s.!?·…]", "", _RECIPE_SIZE.sub("", text.lower()))
+    while True:
+        trimmed = _DOCUMENT_REQUEST.sub("", subject)
+        if trimmed == subject:
+            break
+        subject = trimmed
+    label = _DOCUMENT_LABEL.search(subject)
+    if label:
+        return subject[:label.start()] + subject[label.end():], _DOCUMENT_LABELS[label.group()], sizes
+    return subject, None, sizes

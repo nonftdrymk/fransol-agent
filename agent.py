@@ -94,6 +94,8 @@ def _intent(msg, *, query_vector=None, use_embedding=True):
     n = T._norm(msg)
     if any(w in n for w in ("등록현황", "플레이스")):
         return "screen", "keyword"
+    if kind := T.document_intent(msg):
+        return kind, "document"
     if "매뉴얼" in n or "가이드" in n:
         return "manual", "keyword"
     if any(w in n for w in ("화내면", "클레임응대", "고객클레임")):
@@ -124,12 +126,14 @@ def _intent(msg, *, query_vector=None, use_embedding=True):
 
 
 def _sroberta_intent(msg, normalized, is_where, query_vector):
-    keyword, _ = _intent(msg, use_embedding=False)
+    keyword, evidence = _intent(msg, use_embedding=False)
     if keyword == "screen" or any(word in normalized for word in ("등록현황", "플레이스")):
         return "screen", "keyword"
     menu = T.literal_menu(msg)
     if keyword is None and menu and any(T._norm(term) == normalized for term in (menu["name"], *menu["keywords"])):
         return "screen", "keyword"
+    if evidence == "document":
+        return keyword, "document"
     if keyword == "manual":
         return "manual", "keyword"
     if any(word in normalized for word in ("매뉴얼", "가이드", "가게문닫", "매장문닫", "매장열기전", "영업마감때")):
@@ -312,14 +316,27 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None):
     # 3) 레시피·매뉴얼 검색
     kind = intent if intent in ("recipe", "manual") else "any"
     wants_screen = intent == "screen" or any(w in n for w in T.CREATE_WORDS) or is_where
-    # 공통 메뉴 조각('라테', '아메리카노' 등)만으로 물으면 여러 메뉴 후보를 되묻기 (synonyms 규칙 1)
-    # 정지어를 뺀 질문이 조각과 정확히 같을 때만(오렌지라떼처럼 구체 이름이 섞이면 검색 결과 우선)
-    term, menu_hits = N.generic_menu_candidates(msg)
-    if term and menu_hits and not wants_screen and N._plain(msg) == N._plain(term):
-        names = ", ".join(f"**{h}**" for h in menu_hits)
-        return {"answer": f"'{term}' 관련 메뉴가 여러 개예요. 어떤 메뉴를 찾으세요?\n- {names}", "mode": "rule"}
     if not wants_screen or kind != "any":
         hits = T.search_docs(msg, kind, brand_id, role=role, query_vector=query_vector)
+        if hits and hits[0].get("out_of_scope"):
+            return {"answer": "이 브랜드에 등록된 레시피와 매뉴얼만 안내할 수 있어요.", "mode": "rule"}
+        if hits and hits[0].get("edit_unavailable"):
+            return {"answer": "챗봇에서는 등록된 문서의 내용을 조회할 수 있어요. 문서를 수정하려면 관리 화면을 이용해 주세요.", "mode": "rule"}
+        if hits and hits[0].get("matched_ingredient"):
+            h = hits[0]
+            names = ", ".join(f"**{name}**" for name in h["candidates"])
+            ingredient = h["matched_ingredient"]
+            return {"answer": f"재료 목록에 {ingredient}{_josa(ingredient, '이', '가')} 있는 음료예요.\n- {names}", "mode": "rule"}
+        if hits and hits[0].get("uncertain"):
+            names = ", ".join(f"**{name}**" for name in hits[0]["candidates"])
+            prefix = "관련 메뉴가 여러 개예요. " if names else ""
+            suffix = f"\n- {names}" if names else ""
+            return {"answer": f"{prefix}어떤 메뉴나 문서를 찾으세요?{suffix}", "mode": "rule"}
+        if hits and hits[0].get("variant_unavailable"):
+            h = hits[0]
+            sizes = ", ".join(h.get("sizes_unavailable", []))
+            size_note = f" {sizes} 사이즈별 기준도 확인할 수 없어요." if sizes else ""
+            return {"answer": f"**{h['title']}**의 {h['variant_unavailable']} 제조법은 등록된 자료에서 찾지 못했어요.{size_note}", "mode": "rule"}
         if hits and hits[0].get("private"):
             h = hits[0]
             return {"answer": f"**{h['title']}**은(는) **비공개 {'레시피라' if h['kind'] == 'recipe' else '매뉴얼이라'}** 내용을 안내할 수 없어요.\n"
@@ -328,6 +345,9 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None):
             h = hits[0]
             if h["kind"] == "recipe":
                 lines = [f"**{h['title']}** ({h['category']})", "재료: " + ", ".join(h["ingredients"])]
+                if h.get("sizes_unavailable"):
+                    sizes = ", ".join(h["sizes_unavailable"])
+                    lines.append(f"{sizes} 사이즈별 기준은 등록돼 있지 않아 기본 레시피를 안내해요.")
                 lines += [f"{i}. {s}" for i, s in enumerate(h["steps"], 1)]
                 lines.append(_link("레시피 화면에서 보기", h["path"]))
             else:
@@ -339,7 +359,7 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None):
             return {"answer": "\n".join(lines), "mode": "rule"}
         if kind != "any":
             screen = "recipe" if kind == "recipe" else "manual"
-            return {"answer": f"'{msg}'와 일치하는 {('레시피' if kind == 'recipe' else '매뉴얼')}를 찾지 못했어요. 등록 여부를 확인해 보세요.\n"
+            return {"answer": f"'{msg}'와 일치하는 {('레시피를' if kind == 'recipe' else '매뉴얼을')} 찾지 못했어요. 등록 여부를 확인해 보세요.\n"
                               + _link("목록 열기", T.path_for(screen, brand_id)), "mode": "rule"}
 
 
