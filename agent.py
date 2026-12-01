@@ -90,15 +90,15 @@ def _manual_path(title, brand_id):
 INTENT_MIN_SIM = 0.5  # 임베딩 질문 유형 판단의 최소 유사도
 
 _REVIEW_SCREEN_REQUEST = re.compile(
-    r"^(?:리뷰|후기)(?:(?:답글(?:작성|다는))?(?:화면|메뉴|페이지|링크|위치)"
-    r"(?:어디(?:야|서봐|에있어)|알려줘|보여줘)?|(?:는|를)?어디(?:서(?:봐|확인해)|에있어|야))[?!.]*$"
+    r"(?:리뷰|후기).*(?:화면|메뉴|페이지|링크|위치|어디(?:에)?있어|어디(?:에)?서(?:봐|보|확인|찾|열))"
+    r"|(?:리뷰|후기)(?:는|를)?어디(?:야|서)"
 )
 
 
 def _intent(msg, *, query_vector=None, use_embedding=True):
     """질문 유형: 키워드가 있으면 키워드로, 없으면 임베딩(뜻이 가까운 예시 문장)으로 판단."""
     n = T._norm(msg)
-    if any(w in n for w in ("등록현황", "플레이스")) or _REVIEW_SCREEN_REQUEST.fullmatch(n):
+    if any(w in n for w in ("등록현황", "플레이스")) or _REVIEW_SCREEN_REQUEST.search(n):
         return "screen", "keyword"
     if kind := T.document_intent(msg):
         return kind, "document"
@@ -129,7 +129,7 @@ def _intent(msg, *, query_vector=None, use_embedding=True):
 _REVIEW_LOOKUP = re.compile(
     r"^(?:(?:오늘|어제|그제)(?:들어온)?|이번주|지난주|이번달|지난달|지난일주일|최근(?:일주일|\d+일|\d+주|\d+개월)|"
     r"(?:네이버|카카오(?:맵)?|긍정|부정(?:아닌)?|답글안단|답글없는))*"
-    r"(?:리뷰|후기|별점|평점)(?!등록|관리화면)"
+    r"(?:리뷰|후기|(?:평균)?(?:별점|평점))(?!등록|관리화면)"
 )
 
 
@@ -373,7 +373,7 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None):
 
 
     # 4) 화면 안내
-    if intent == "screen" and _REVIEW_SCREEN_REQUEST.fullmatch(n):
+    if intent == "screen" and _REVIEW_SCREEN_REQUEST.search(n):
         screens = T.find_screen(T.menu_by_id("review_by_shop")["name"], brand_id, role=role)
     else:
         screens = T.find_screen(msg, brand_id, role=role, query_vector=query_vector)
