@@ -28,9 +28,6 @@ def reply(message, history=None, brand_id=298, role=T.DEFAULT_ROLE):
     unsure = out["answer"].startswith(UNSURE_PREFIXES)
     if LLM_ROUTE != "always" and not unsure:
         return out
-    refusal = N.find_refusal(message)
-    if refusal:   # 범위 밖 요청(삭제·연락처 등)은 AI에 묻지 않고 거절 안내
-        return {**out, "answer": refusal}
     if N.find_unsupported_period(message):
         return out   # 미지원 기간은 AI가 '최근 7일' 등으로 바꾸지 않게 규칙 답변 그대로
     try:
