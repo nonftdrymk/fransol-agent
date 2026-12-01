@@ -843,10 +843,11 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
 _TOPIC_TEXT = {category: re.compile(pattern) for category, pattern in N.REVIEW_TOPICS}
 
 
-def _mentions(category, text):
-    """리뷰 분류에 없어도 본문에 주제 단어가 있으면 그 주제 리뷰로 본다 ('포장 주문 한 잔 받기까지 18분')."""
+def _mentions(category, review):
+    """리뷰 분류에 없어도 본문·키워드에 주제 단어가 있으면 그 주제 리뷰로 본다 ('포장 주문 한 잔 받기까지 18분')."""
     pattern = _TOPIC_TEXT.get(category)
-    return bool(pattern and pattern.search(text or ""))
+    words = " ".join([review.get("text") or "", *review.get("selected_keywords", []), *review.get("review_keywords", [])])
+    return bool(pattern and pattern.search(words))
 
 def get_review_stats(date_from, date_to, shop=None, brand_id=298, *, region=None, shops=None,
                      sentiment=None, exclude_sentiment=None, platform=None, rating=None,
@@ -870,7 +871,7 @@ def get_review_stats(date_from, date_to, shop=None, brand_id=298, *, region=None
         and (rating_min is None or (r["rating"] is not None and r["rating"] >= rating_min))
         and (rating_max is None or (r["rating"] is not None and r["rating"] <= rating_max))
         and (has_reply is None or r["has_reply"] is has_reply)
-        and (category is None or category in r["categories"] or _mentions(category, r["text"]))
+        and (category is None or category in r["categories"] or _mentions(category, r))
     ]
     by_shop = defaultdict(list)
     for r in rows:
