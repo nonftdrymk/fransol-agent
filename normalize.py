@@ -65,7 +65,7 @@ REFUSALS = [
 _OUT_OF_SCOPE = (
     (r"(?:다른|타)\s*(?:본사|브랜드).*(?:매출|리뷰|후기|가맹점|매장)", "다른 본사나 브랜드의 데이터는 조회 권한이 없어요."),
     (r"(?:비밀번호|패스워드|인증번호).*(?:알려|보여|공개|뭐야|확인)", "비밀번호나 인증번호 같은 보안 정보는 안내할 수 없어요."),
-    (r"(?:점주|직원|손님|고객|작성자).*(?:연락처|전화번호|이메일)", "개인정보는 안내할 수 없어요."),
+    (r"(?:점주|점장|매니저|직원|손님|고객|작성자).*(?:연락처|전화번호|이메일)", "개인정보는 안내할 수 없어요."),
     (r"(?:급여|월급).*(?:이체|송금)|(?:이체|송금).*(?:급여|월급)", "급여를 직접 이체하거나 송금할 수 없어요."),
     (r"직원.*(?:누가|누구).*(?:불친절|친절|응대)|직원.*(?:불친절|친절).*(?:누가|누구)", "리뷰로 특정 직원을 확인하거나 평가할 수 없어요."),
     (r"날씨|기상예보|대통령.*지지율|선거.*여론조사", "프랜솔에서 지원하는 업무 범위를 벗어난 질문이에요. 매장 리뷰, QSC, 레시피, 매뉴얼은 안내할 수 있어요."),
@@ -151,6 +151,23 @@ def review_filters(text):
     if re.search(r"직원\s*응대\s*관련", text):
         filters["category"] = "서비스"
     return filters
+
+
+# ---------------- QSC 질문 종류 ----------------
+# 'QSC 하위 매장' 외에 평균·횟수·점수 변화를 묻는 표현. 순서 중요: 횟수 → 평균 → 변화.
+QSC_STAT_PATTERNS = [
+    ("count", r"몇\s*(?:번|회|건)|횟수|건수"),
+    ("average", r"평균"),
+    ("change", r"변화|추이|올랐|오른|내렸|떨어|달라졌|차이"),
+]
+
+
+def qsc_stat(text):
+    """QSC 질문이 횟수·평균·점수 변화를 물으면 'count'/'average'/'change', 아니면 None."""
+    for kind, pattern in QSC_STAT_PATTERNS:
+        if re.search(pattern, text or ""):
+            return kind
+    return None
 
 
 # 공통 메뉴 조각: 이 조각만으로 질문하면 특정 메뉴 지정이 아니라 종류 질문으로 본다.
@@ -290,3 +307,20 @@ def coffee_type(subject):
         return None
     temperature = "cold" if match["cold"] else "hot" if match["hot"] else None
     return match["family"], temperature
+
+
+# ---------------- 오타 정리 ----------------
+# 입력 중 남은 자모(ㅣ, ㅋ 등)와 자주 틀리는 핵심 단어를 질문 이해 전에 고친다.
+_STRAY_JAMO = re.compile(r"[ㄱ-ㆎ]")
+_TYPOS = (
+    (re.compile(r"(?<!프)(?:레|래)(?:시|쉬|서)(?:피|퓌)?(?![가-힣])"), "레시피"),   # 레시ㅣ→레시, 래시피, 레서피
+    (re.compile(r"(?:메|매)(?:뉴|누)(?:얼|엘|알)(?![가-힣])"), "매뉴얼"),        # 메뉴얼, 매뉴엘
+)
+
+
+def fix_typos(text):
+    """'레시ㅣ' → '레시피', '메뉴얼' → '매뉴얼'. 고칠 것이 없으면 그대로 돌려준다."""
+    t = _STRAY_JAMO.sub("", text or "")
+    for pattern, word in _TYPOS:
+        t = pattern.sub(word, t)
+    return t.strip() if t.strip() else (text or "")

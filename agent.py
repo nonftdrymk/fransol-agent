@@ -22,7 +22,34 @@ UNSURE_PREFIXES = ("어떤 작업을 원하시는지", "질문을 이해하지 �
 
 def reply(message, history=None, brand_id=298, role=T.DEFAULT_ROLE):
     """role: 로그인한 사용자 역할 (staff=본사직원, master=본부 마스터). 권한 없는 메뉴는 안내하지 않는다.
-    history는 받지만 AI에는 보내지 않는다 (질문 한 문장만 보냄)."""
+    history는 바로 앞 되묻기에 짧게 답한 경우('홍대점')에만 쓰고, AI에는 보내지 않는다 (질문 한 문장만 보냄)."""
+    asked = message
+    message = _follow_up(N.fix_typos(message), history or [])
+    out = _answer(message, brand_id, role)
+    if message != asked:
+        out["understood_as"] = message
+    return out
+
+
+def _follow_up(message, history):
+    """바로 앞 답이 매장 후보를 되물은 것이고 사용자가 후보 이름만 답했으면 앞 질문에 이어 붙인다.
+    예) '홍대 리뷰 어때?' → (홍대입구점/홍대점 중 어느 매장?) → '홍대점'  ⇒  '홍대점 리뷰 어때?'"""
+    if len(history) < 2 or history[-1].get("role") != "assistant" or history[-2].get("role") != "user":
+        return message
+    asked, answer = history[-2].get("content") or "", history[-1].get("content") or ""
+    if not any(p in answer for p in ("어느 매장을 찾으시나요", "이런 지점을 찾으시나요")):
+        return message
+    candidates = [line[2:].strip() for line in answer.splitlines() if line.startswith("- ")]
+    pick = re.sub(r"(?:이요|요|으로|로|[?!.\s])+$", "", message.strip())
+    if pick not in candidates:
+        return message
+    word = re.search(r"\*\*(.+?)\*\*", answer)
+    if word and word.group(1) in asked:
+        return asked.replace(word.group(1), pick, 1)
+    return f"{pick} {asked}"
+
+
+def _answer(message, brand_id, role):
     out = _rule(message, brand_id, role)
     if MODE == "rule" or out.get("intent") == "refusal (normalize)":
         return out
@@ -236,6 +263,54 @@ def _with_resolved_shop(msg, is_where, intent, brand_id, role, query_vector):
     return out
 
 
+def _qsc_stat_answer(msg, region, brand_id):
+    """QSC 평균·점검 횟수·점수 변화 질문에 답한다. 해당 질문이 아니면 None."""
+    stat = N.qsc_stat(msg)
+    if not stat:
+        return None
+    if re.search(r"올해|금년|올\s*한\s*해", msg):
+        d1, d2, label = T.TODAY.replace(month=1, day=1), T.TODAY, f"올해({T.TODAY.year}년)"
+    elif stat == "change" and not N.find_period(msg) and "지난주" not in T._norm(msg):
+        d1 = d2 = None
+        label = "최근 점검"
+    else:
+        d1, d2, label = T.resolve_date_range(msg)
+        if label == "최근 7일" and not re.search(r"최근|일주일|7일", msg):
+            d1 = d2 = None
+            label = "전체 기간"
+    st = T.get_qsc_stats(str(d1) if d1 else None, str(d2) if d2 else None, region=region, brand_id=brand_id)
+    scope = f"{region} 매장" if region else "전체 매장"
+    short = lambda d: f"{d.month}/{d.day}"
+    period = f"{label.split('(')[0]}({short(d1)}~{short(d2)})" if d1 else label
+    note = f"\n\n로그인한 매장 정보가 없어 **{scope}** 기준이에요. 점검 데이터는 {st['data_from']}부터 있어요."
+    link = "\n" + _link("QSC 대시보드 열기", st["screen_path"])
+    if not st["count"]:
+        return {"answer": f"**{period}** {scope} QSC 점검 기록이 없어요." + note + link, "mode": "rule"}
+    if stat == "count":
+        body = f"**{period}** {scope} QSC 점검은 **{st['count']}건**이에요 ({st['shop_count']}개 매장)."
+    elif stat == "average":
+        body = f"**{period}** {scope} QSC 점검 {st['count']}건의 평균 총점은 **{st['average']}점**이에요."
+    else:
+        if d1 is None:  # 기간 언급이 없으면 매장별 가장 최근 점검만
+            latest = {}
+            for c in st["changes"]:
+                latest[c["shop"]] = c
+            changes = list(latest.values())
+        else:
+            changes = st["changes"]
+        head = (f"**{scope}별 최근 점검**" if d1 is None else f"**{period}** {scope} 점검")
+        lines = [f"{head}의 지난 점검 대비 점수 변화예요 ({len(changes)}건)."]
+        for c in sorted(changes, key=lambda c: (c["total"] - (c["previous_total"] or c["total"]))):
+            if c["previous_total"] is None:
+                lines.append(f"- **{c['shop']}** {c['total']}점 ({c['date']}, 이전 점검 없음)")
+            else:
+                diff = c["total"] - c["previous_total"]
+                lines.append(f"- **{c['shop']}** {c['previous_total']}점 → {c['total']}점 ("
+                             + (f"**{diff:+d}**" if diff else "변화 없음") + f") · {c['previous_date']} → {c['date']}")
+        body = "\n".join(lines)
+    return {"answer": body + note + link, "mode": "rule"}
+
+
 def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *, document_hits=None):
     # 1) 리뷰
     if intent == "review":
@@ -306,9 +381,14 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *,
         if resolved:
             return resolved
         shop = T.find_shop(msg)
-        res = T.get_qsc_results(shop, brand_id)["results_lowest_first"]
+        region = None if shop else next(iter(T.find_review_regions(msg)), None)
+        if not shop:
+            stat_answer = _qsc_stat_answer(msg, region, brand_id)
+            if stat_answer:
+                return stat_answer
+        res = T.get_qsc_results(shop, brand_id, region=region)["results_lowest_first"]
         if not res:
-            return {"answer": f"**{shop or '전체 매장'}**의 QSC 점검 기록이 없어요.", "mode": "rule"}
+            return {"answer": f"**{shop or (region + ' 매장' if region else '전체 매장')}**의 QSC 점검 기록이 없어요.", "mode": "rule"}
         if shop:
             r = res[0]
             diff = f" (지난 점검 {r['previous_total']}점 → {r['total'] - r['previous_total']:+d})" if r["previous_total"] else ""
@@ -321,8 +401,10 @@ def _rule_answer(msg, n, is_where, intent, brand_id, role, query_vector=None, *,
                 lines.append(_link("개선조치 조회", T.path_for("qsc_feedback", brand_id)))
             lines.append(_link("점검 상세 보기", r["path"]))
         else:
-            lines = ["**최근 QSC 점검 결과 하위 3개 매장**이에요."]
-            for i, r in enumerate(res[:3], 1):
+            shown = res if region else res[:3]
+            lines = [f"**{region} 매장 최근 QSC 점검 결과** {len(res)}곳이에요(점수 낮은 순)." if region
+                     else "**최근 QSC 점검 결과 하위 3개 매장**이에요."]
+            for i, r in enumerate(shown, 1):
                 weakest = min(r["by_category"], key=r["by_category"].get)
                 lines.append(f"{i}. **{r['shop']}** {r['total']}점 · 가장 약한 영역 {weakest} {r['by_category'][weakest]}점"
                              + ("" if r["improvement_done"] else " · 개선조치 미완료"))
