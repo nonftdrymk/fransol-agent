@@ -100,6 +100,9 @@ MANUAL_ALIASES = {
     "고객 클레임 응대": ["컴플레인", "손님 화내", "손님 불만", "불만 응대", "항의", "컴플레인 응대", "손님이 화내면"],
     "배달·포장 매뉴얼": ["배달 관리", "포장 관리"],
 }
+MANUAL_SEARCH_DESCRIPTIONS = {
+    "매장 마감 체크리스트": "근무 종료 후 확인하는 퇴근 체크리스트",
+}
 PRIVATE_MANUALS = {"2027 가맹점 원가 정책 (내부)"}  # 비공개
 manuals = [{"id": i + 1, "category1": c1, "category2": c2, "title": t,
             "label": "필수" if c1 in ("위생", "안전") else random.choice(["", "", "신규"]),
@@ -108,6 +111,9 @@ manuals = [{"id": i + 1, "category1": c1, "category2": c2, "title": t,
             "created_at": str(TODAY - timedelta(days=random.randint(5, 120))),
             "body": b, "aliases": MANUAL_ALIASES.get(t, [])}  # body는 챗봇용 (PDF에서 뽑은 글자라고 가정)
            for i, (t, c1, c2, b) in enumerate(M)]
+for manual in manuals:
+    if description := MANUAL_SEARCH_DESCRIPTIONS.get(manual["title"]):
+        manual["search_description"] = description
 
 # ---------------- 리뷰 (최근 30일, '지점별 리뷰현황' 칸 구조) ----------------
 POS = {"맛": (["커피가 진하고 맛있어요", "라떼가 고소해요", "디저트까지 맛있네요"], ["맛있어요", "커피가 진해요"]),
