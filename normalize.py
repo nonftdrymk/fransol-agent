@@ -208,3 +208,57 @@ def document_subject(text):
     if label:
         return subject[:label.start()] + subject[label.end():], _DOCUMENT_LABELS[label.group()], sizes
     return subject, None, sizes
+
+
+# 업무 표현과 매뉴얼 데이터에 같은 정규화를 적용한다.
+_MANUAL_EQUIVALENTS = (
+    (r"(?:(?:매장|가게)(?:의)?(?:문)?|문)(?:을)?열(?:때|기전에?)|(?:매장|가게)?(?:오픈|개점)|영업(?:을)?시작", "오픈"),
+    (r"(?:(?:매장|가게)(?:의)?(?:문)?|문)(?:을)?닫(?:을때|기전에?)|(?:매장|가게)?(?:마감|폐점)|"
+     r"영업(?:이|을)?(?:종료|끝(?:나고|난후|난뒤|날때))", "마감"),
+    (r"손(?:을)?(?:씻(?:는|기|고|어야|어)|세척|씻)", "손세척"),
+    (r"(?:에스프레소|커피)(?:머신|기계|기기)", "머신"),
+    (r"머신(?:세척|청소|관리|클리닝)", "머신청소"),
+    (r"(?:손님|고객)?(?:컴플레인|클레임|불만|항의)", "클레임"),
+    (r"클레임(?:대응|응대|처리)", "클레임응대"),
+)
+_MANUAL_REQUEST_WORDS = re.compile(
+    r"^(?:출근(?:하고|해서)|아침에)|"
+    r"(?:(?:이|가)?궁금(?:해요|해|합니다)|(?:할|확인할|점검할|체크할|챙길|지킬)(?:사항|항목|것|일)|"
+    r"하는(?:법|순서)|(?:대응)?방법|(?:교육|참고)?자료|주의할점|정리할것|뭐해|뭐할까|뭐해야(?:해|돼)|"
+    r"(?:순서|규칙|수칙|규정|기준|주기|간격|빈도|요령|절차|안내|주의사항|필수사항)(?:은|는|이|가)?|"
+    r"기?전에?|할때|때|지킬|법)$"
+)
+_MANUAL_TASK_SIGNAL = re.compile(
+    r"규칙|수칙|규정|기준|주기|간격|빈도|요령|자료|주의|체크리스트|절차|방법|순서|어떻게|"
+    r"(?:할|챙길)(?:때|일|것|사항|항목)|뭐(?:해|부터|해야)|기전|준비|정리|"
+    r"(?:머신|기기|기계)(?:세척|청소|관리|클리닝)|(?:대응|응대)법"
+)
+_COLD_MODIFIER = r"아이스|차가운|찬|시원한|얼음(?:을)?(?:넣은|넣는|들어간)"
+_HOT_MODIFIER = r"따뜻한|뜨거운|핫"
+_COFFEE_TYPE = re.compile(
+    rf"(?:(?:{_COLD_MODIFIER}|{_HOT_MODIFIER})(?:거|것|커피)?말고)?"
+    rf"(?:(?P<cold>{_COLD_MODIFIER})|(?P<hot>{_HOT_MODIFIER}))?(?P<family>커피|아메리카노)"
+)
+
+
+def manual_topic(text):
+    """매뉴얼의 업무 표현을 조회어와 같은 기준으로 정규화한다."""
+    subject, _, _ = document_subject(text)
+    for pattern, replacement in _MANUAL_EQUIVALENTS:
+        subject = re.sub(pattern, replacement, subject)
+    while (trimmed := _MANUAL_REQUEST_WORDS.sub("", subject)) != subject:
+        subject = trimmed
+    return subject
+
+
+def is_manual_task(text):
+    return bool(_MANUAL_TASK_SIGNAL.search(re.sub(r"\s+", "", text)))
+
+
+def coffee_type(subject):
+    """음료 분류와 온도를 읽는다. 온도를 제외한 메뉴 이름은 그대로 검사한다."""
+    match = _COFFEE_TYPE.fullmatch(subject)
+    if not match:
+        return None
+    temperature = "cold" if match["cold"] else "hot" if match["hot"] else None
+    return match["family"], temperature

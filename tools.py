@@ -323,8 +323,6 @@ _NEGATED_DOCUMENT = re.compile(r"말고|대신|에없는|외에")
 _OTHER_BRAND = re.compile(r"(?:다른|타)\s*(?:브랜드|본사)")
 _DOCUMENT_EDIT = re.compile(r"(?:레시피|매뉴얼).*(?:바꿔|수정해|삭제해|등록해)")
 _MISSING_RECIPE_VARIANTS = {"차가운라떼", "아이스라떼", "아이스카페라떼", "카페라떼ice"}
-_COFFEE_TOPICS = {"커피", "차가운커피", "뜨거운커피", "따뜻한커피"}
-_COLD_COFFEE_TOPICS = {"차가운커피", "시원한커피", "따뜻한거말고차가운커피"}
 _INGREDIENT_QUESTION = re.compile(r"^([가-힣]{1,12}?)(?:이|가)?들어간음료(?:뭐있어|뭐가있어)?$")
 
 
@@ -359,6 +357,31 @@ def _document_anchors(query, subject):
             for kind, row in matches if row["is_public"]}
 
 
+_MANUAL_TOPICS = {
+    row["id"]: (
+        {N.manual_topic(t) for t in (row["title"], row["category2"], *row.get("aliases", []))},
+        {N.manual_topic(t) for t in row["body"]},
+    )
+    for row in MANUALS if row["is_public"]
+}
+
+
+def _manual_topic_matches(query, requested_kind, subject):
+    """제목이 아닌 업무 질문은 매뉴얼의 분류·별칭·본문으로 근거를 찾는다."""
+    if requested_kind or not N.is_manual_task(query) or _NEGATED_DOCUMENT.search(subject):
+        return {}
+    topic = N.manual_topic(query)
+    if len(topic) < 2:
+        return {}
+    matches = {}
+    for id_, (titles, body) in _MANUAL_TOPICS.items():
+        if topic in titles:
+            matches[id_] = 2
+        elif any(topic in term for term in titles | body):
+            matches[id_] = 1
+    return matches
+
+
 def document_intent(query):
     subject, requested_kind, _ = N.document_subject(query)
     if requested_kind and subject:
@@ -367,8 +390,10 @@ def document_intent(query):
     kinds = {kind for kind, _ in matches}
     if len(kinds) == 1:
         return next(iter(kinds))
-    if subject in _MISSING_RECIPE_VARIANTS | _COFFEE_TOPICS | _COLD_COFFEE_TOPICS or _INGREDIENT_QUESTION.fullmatch(subject):
+    if subject in _MISSING_RECIPE_VARIANTS or N.coffee_type(subject) or _INGREDIENT_QUESTION.fullmatch(subject):
         return "recipe"
+    if _manual_topic_matches(query, requested_kind, subject):
+        return "manual"
     anchored_kinds = {kind for kind, _ in _document_anchors(query, subject)}
     if len(anchored_kinds) == 1:
         return next(iter(anchored_kinds))
@@ -396,18 +421,34 @@ def document_scores(query_vector, kind):
     return {row["id"]: raw[row["id"]] for row in rows if row["is_public"]}
 
 
-def _recipe_group_result(subject):
-    """재료·분류를 직접 확인할 수 있는 목록 질문의 결과를 반환한다."""
+def _recipe_group_result(subject, brand_id, sizes):
+    """재료 또는 온도로 요청한 범위에 맞는 등록 음료를 찾는다."""
     ingredient = _INGREDIENT_QUESTION.fullmatch(subject)
     if ingredient:
         name = ingredient.group(1)
-        titles = [row["title"] for row in RECIPES if row["is_public"] and row["category1"] == "음료"
-                  and any(item.split()[0] == name for item in row["ingredients"])]
+        titles = [
+            row["title"] for row in RECIPES
+            if row["is_public"] and row["category1"] == "음료"
+            and any(
+                name in (word, re.sub(r"(?:청|시럽|퓨레|퓌레|파우더|원액|분말|소스)$", "", word))
+                for item in row["ingredients"] if (word := item.partition(" ")[0])
+            )
+        ]
         return {"kind": "recipe", "matched_ingredient": name, "candidates": titles} if titles else None
-    if subject in _COLD_COFFEE_TOPICS:
-        titles = [row["title"] for row in RECIPES if row["is_public"] and row["category2"] == "커피"
-                  and any(item.split()[0] == "얼음" for item in row["ingredients"])]
-        return {"kind": "recipe", "uncertain": True, "candidates": titles}
+
+    coffee = N.coffee_type(subject)
+    if not coffee:
+        return None
+    family, temperature = coffee
+    rows = [
+        row for row in RECIPES if row["is_public"] and row["category2"] == "커피"
+        and (family == "커피" or family in row["title"])
+        and (temperature is None or any(item.startswith("얼음") for item in row["ingredients"]) == (temperature == "cold"))
+    ]
+    if len(rows) == 1:
+        return _document_hit("recipe", rows[0], brand_id, sizes)
+    if rows:
+        return {"kind": "recipe", "uncertain": True, "candidates": [row["title"] for row in rows]}
     return None
 
 
@@ -425,12 +466,9 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
         return [{"kind": kind, "edit_unavailable": True}]
     if kind in ("any", "recipe") and subject in _MISSING_RECIPE_VARIANTS:
         return [{"kind": "recipe", "title": "카페라떼", "variant_unavailable": "아이스", "sizes_unavailable": list(sizes)}]
-    if kind in ("any", "recipe") and (group := _recipe_group_result(subject)):
-        return [group]
-
     matches = [(name, row) for name, row in _DOCUMENT_NAMES.get(subject, ()) if kind in ("any", name)]
     term, candidates = N.generic_menu_candidates(query) if kind != "manual" else (None, [])
-    if (term == subject and term != "라테") or subject in _COFFEE_TOPICS:
+    if term == subject and term != "라테":
         return [{"kind": "recipe", "uncertain": True, "title": subject, "candidates": candidates}]
     if len(matches) == 1:
         name, row = matches[0]
@@ -438,21 +476,32 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
     if len(matches) > 1:
         return [{"kind": kind, "uncertain": True, "title": subject,
                  "candidates": [row["title"] for _, row in matches if row["is_public"]]}]
-    # 이름 요청은 전체 이름·별칭이 맞아야 하며, 부분 문자열로 다른 문서를 선택하지 않는다.
+    if kind in ("any", "recipe") and (group := _recipe_group_result(subject, brand_id, sizes)):
+        return [group]
+
     anchors = _document_anchors(query, subject)
-    if not anchors or E.MODEL_NAME != E.SROBERTA or not E.available():
+    manual_topics = _manual_topic_matches(query, requested_kind, subject) if kind != "recipe" else {}
+    if not anchors and not manual_topics:
         return []
-    if query_vector is None:
-        query_vector = E.encode_query(query)
-    scores = {(name, id_): score for name in _DOCUMENT_ROWS if kind in ("any", name)
-              for id_, score in document_scores(query_vector, name).items()}
-    if not scores:
-        return []
-    best_kind, best_id = max(scores, key=scores.get)
-    if (best_kind, best_id) not in anchors or not E.passes_gate(scores, best_kind):
-        return []
-    row = next(row for row in _DOCUMENT_ROWS[best_kind] if row["id"] == best_id)
-    return [_document_hit(best_kind, row, brand_id, sizes)]
+    if E.MODEL_NAME == E.SROBERTA and E.available():
+        if query_vector is None:
+            query_vector = E.encode_query(query)
+        scores = {
+            (name, id_): score for name in _DOCUMENT_ROWS if kind in ("any", name)
+            for id_, score in document_scores(query_vector, name).items()
+        }
+        best_kind, best_id = max(scores, key=scores.get)
+        has_evidence = (best_kind, best_id) in anchors or (best_kind == "manual" and best_id in manual_topics)
+        if has_evidence and E.passes_gate(scores, best_kind):
+            row = next(row for row in _DOCUMENT_ROWS[best_kind] if row["id"] == best_id)
+            return [_document_hit(best_kind, row, brand_id, sizes)]
+    if manual_topics:
+        best = max(manual_topics.values())
+        ids = [id_ for id_, score in manual_topics.items() if score == best]
+        if len(ids) == 1:
+            row = next(row for row in MANUALS if row["id"] == ids[0])
+            return [_document_hit("manual", row, brand_id)]
+    return []
 
 
 # ---------------- 도구 2: 리뷰 집계 ----------------

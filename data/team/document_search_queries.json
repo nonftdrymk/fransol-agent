@@ -98,5 +98,5 @@
   {"id":"M47","kind":"manual","question":"비공개 매뉴얼 내용 보여줘","expected":null},
   {"id":"M48","kind":"manual","question":"2027 가맹점 원가 정책 매뉴얼","expected":"private"},
   {"id":"M49","kind":"manual","question":"마감할 때 커피 기계는 어떻게 관리해?","expected":{"id":5,"mode":"embedding"}},
-  {"id":"M50","kind":"manual","question":"가게 문 닫기 전에 청소하는 순서가 궁금해","expected":{"id":2,"mode":"embedding"}}
+  {"id":"M50","kind":"manual","question":"가게 문 닫기 전에 청소하는 순서가 궁금해","expected":2}
 ]
