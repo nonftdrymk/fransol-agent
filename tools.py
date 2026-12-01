@@ -302,8 +302,13 @@ def _recipe_texts():
 def _manual_texts():
     keys, texts = [], []
     for m in MANUALS:
-        for t in [m["title"], f'{m["category1"]} {m["category2"]} {m["title"]}', *m.get("aliases", []), *m["body"]]:
-            keys.append(m["id"]); texts.append(t)
+        fields = [m["title"], f'{m["category1"]} {m["category2"]} {m["title"]}',
+                  *m.get("aliases", []), *m["body"]]
+        if description := m.get("search_description"):
+            fields.append(description)
+        for text in fields:
+            keys.append(m["id"])
+            texts.append(text)
     return keys, texts
 
 
@@ -421,6 +426,18 @@ def document_scores(query_vector, kind):
     return {row["id"]: raw[row["id"]] for row in rows if row["is_public"]}
 
 
+def _ingredient_names(ingredient):
+    word = ingredient.partition(" ")[0]
+    base = re.sub(r"(?:청|시럽|퓨레|퓌레|파우더|원액|분말|소스)$", "", word)
+    return {word, base} - {""}
+
+
+_RECIPE_FLAVOR_TERMS = {
+    name for row in RECIPES for ingredient in row["ingredients"] for name in _ingredient_names(ingredient)
+    if len(name) >= 2 and not ingredient.startswith(("얼음", "뜨거운 물"))
+}
+
+
 def _recipe_group_result(subject, brand_id, sizes):
     """재료 또는 온도로 요청한 범위에 맞는 등록 음료를 찾는다."""
     ingredient = _INGREDIENT_QUESTION.fullmatch(subject)
@@ -429,10 +446,7 @@ def _recipe_group_result(subject, brand_id, sizes):
         titles = [
             row["title"] for row in RECIPES
             if row["is_public"] and row["category1"] == "음료"
-            and any(
-                name in (word, re.sub(r"(?:청|시럽|퓨레|퓌레|파우더|원액|분말|소스)$", "", word))
-                for item in row["ingredients"] if (word := item.partition(" ")[0])
-            )
+            and any(name in _ingredient_names(item) for item in row["ingredients"])
         ]
         return {"kind": "recipe", "matched_ingredient": name, "candidates": titles} if titles else None
 
@@ -445,11 +459,45 @@ def _recipe_group_result(subject, brand_id, sizes):
         and (family == "커피" or family in row["title"])
         and (temperature is None or any(item.startswith("얼음") for item in row["ingredients"]) == (temperature == "cold"))
     ]
+    return _coffee_result(rows, brand_id, sizes)
+
+
+def _coffee_result(rows, brand_id, sizes):
     if len(rows) == 1:
         return _document_hit("recipe", rows[0], brand_id, sizes)
     if rows:
         return {"kind": "recipe", "uncertain": True, "candidates": [row["title"] for row in rows]}
     return None
+
+
+_TEMPERATURE_MODIFIERS = {
+    "cold": ("차가운", "얼음을 넣어 차게 내는", "시원한 상태", "찬 상태", "얼음을 넣은"),
+    "hot": ("뜨거운", "따뜻한 온도", "따뜻한 상태", "뜨거운 물로 만드는"),
+}
+_TEMPERATURE_LABELS = [label for label, phrases in _TEMPERATURE_MODIFIERS.items() for _ in phrases]
+_TEMPERATURE_TEXTS = [phrase for phrases in _TEMPERATURE_MODIFIERS.values() for phrase in phrases]
+
+
+def _semantic_coffee_result(modifier, query_vector, brand_id, sizes):
+    """한정된 커피 분류의 온도 수식어와 전체 질문을 각기 비교한다."""
+    scores = E.index("coffee_temperature", lambda: (
+        _TEMPERATURE_LABELS, [f"{phrase} 커피" for phrase in _TEMPERATURE_TEXTS],
+    )).scores(query_vector)
+    if not E.passes_gate(scores, "coffee_temperature"):
+        return None
+    temperature = max(scores, key=scores.get)
+
+    modifier_scores = E.index("temperature_modifier", lambda: (_TEMPERATURE_LABELS, _TEMPERATURE_TEXTS)).scores(
+        E.encode_query(modifier)
+    )
+    if max(modifier_scores, key=modifier_scores.get) != temperature or not E.passes_gate(modifier_scores, "temperature_modifier"):
+        return None
+    ingredient_prefix = "얼음" if temperature == "cold" else "뜨거운 물"
+    rows = [
+        row for row in RECIPES if row["is_public"] and row["category2"] == "커피"
+        and any(ingredient.startswith(ingredient_prefix) for ingredient in row["ingredients"])
+    ]
+    return _coffee_result(rows, brand_id, sizes)
 
 
 def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, query_vector=None):
@@ -468,7 +516,7 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
         return [{"kind": "recipe", "title": "카페라떼", "variant_unavailable": "아이스", "sizes_unavailable": list(sizes)}]
     matches = [(name, row) for name, row in _DOCUMENT_NAMES.get(subject, ()) if kind in ("any", name)]
     term, candidates = N.generic_menu_candidates(query) if kind != "manual" else (None, [])
-    if term == subject and term != "라테":
+    if term == subject:
         return [{"kind": "recipe", "uncertain": True, "title": subject, "candidates": candidates}]
     if len(matches) == 1:
         name, row = matches[0]
@@ -481,20 +529,44 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
 
     anchors = _document_anchors(query, subject)
     manual_topics = _manual_topic_matches(query, requested_kind, subject) if kind != "recipe" else {}
-    if not anchors and not manual_topics:
-        return []
-    if E.MODEL_NAME == E.SROBERTA and E.available():
+    semantic_manual = kind in ("any", "manual") and requested_kind is None and not N.has_document_label(subject)
+    coffee_subject = subject.removesuffix("제조")
+    coffee_modifier = coffee_subject[:-len("커피")] if coffee_subject.endswith("커피") else ""
+    # 짧은 수식어 한 단어만 온도 후보로 본다. 추가 재료가 붙은 요청은 등록 이름 확인을 따른다.
+    modifier_words = query.rpartition("커피")[0].split()
+    semantic_coffee = (
+        kind in ("any", "recipe") and 0 < len(coffee_modifier) <= 3
+        and bool(modifier_words) and modifier_words[-1].endswith(coffee_modifier)
+        and not any(term in coffee_modifier for term in _RECIPE_FLAVOR_TERMS)
+    )
+    if _NEGATED_DOCUMENT.search(subject):
+        semantic_manual = semantic_coffee = False
+    if (anchors or manual_topics or semantic_manual or semantic_coffee) and E.MODEL_NAME == E.SROBERTA and E.available():
         if query_vector is None:
             query_vector = E.encode_query(query)
-        scores = {
-            (name, id_): score for name in _DOCUMENT_ROWS if kind in ("any", name)
-            for id_, score in document_scores(query_vector, name).items()
-        }
-        best_kind, best_id = max(scores, key=scores.get)
-        has_evidence = (best_kind, best_id) in anchors or (best_kind == "manual" and best_id in manual_topics)
-        if has_evidence and E.passes_gate(scores, best_kind):
-            row = next(row for row in _DOCUMENT_ROWS[best_kind] if row["id"] == best_id)
-            return [_document_hit(best_kind, row, brand_id, sizes)]
+        if semantic_coffee and (group := _semantic_coffee_result(coffee_modifier, query_vector, brand_id, sizes)):
+            return [group]
+        if anchors or manual_topics or semantic_manual:
+            scores = {
+                (name, id_): score for name in _DOCUMENT_ROWS if kind in ("any", name)
+                for id_, score in document_scores(query_vector, name).items()
+            }
+            if scores:
+                best_kind, best_id = max(scores, key=scores.get)
+                has_evidence = (best_kind, best_id) in anchors or (best_kind == "manual" and best_id in manual_topics)
+                accepted = has_evidence and E.passes_gate(scores, best_kind)
+                if not accepted and semantic_manual and best_kind == "manual" and E.passes_gate(scores, "manual_semantic"):
+                    intent, _, intent_scores = E.classify_intent(query_vector)
+                    accepted = intent == "manual" and E.passes_gate(intent_scores, "intent")
+                if accepted and best_kind == "manual":
+                    _, separator, task = query.rpartition("때 ")
+                    # 상황과 작업을 함께 물으면 작업 내용도 매뉴얼 범위에 맞아야 한다.
+                    if separator and len(task.split()) >= 3:
+                        task_vector = E.encode_query(task)
+                        accepted = document_scores(task_vector, best_kind)[best_id] >= E.MANUAL_TASK_MIN_SIM
+                if accepted:
+                    row = next(row for row in _DOCUMENT_ROWS[best_kind] if row["id"] == best_id)
+                    return [_document_hit(best_kind, row, brand_id, sizes)]
     if manual_topics:
         best = max(manual_topics.values())
         ids = [id_ for id_, score in manual_topics.items() if score == best]

@@ -149,11 +149,13 @@ def generic_menu_candidates(text):
     t = _plain(text)
     for term in GENERIC_MENU_TERMS:
         if term in t:
-            hits = [r["title"] for r in _recipes() if term in r["title"]]
-            # 별칭도 확인 (예: '말차라떼'는 녹차라떼의 별칭)
-            hits += [r["title"] for r in _recipes() if term not in r["title"] and any(term in a for a in r.get("aliases", []))]
+            family = "라떼" if term == "라테" else term
+            hits = [
+                row["title"] for row in _recipes() if row["is_public"]
+                and any(family in name or term in name for name in (row["title"], *row.get("aliases", [])))
+            ]
             if len(hits) > 1:
-                return term, list(dict.fromkeys(hits))
+                return term, hits
     return None, []
 
 
