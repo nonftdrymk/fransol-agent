@@ -456,17 +456,29 @@ def search_docs(query, kind="any", brand_id=298, limit=3, role=DEFAULT_ROLE, que
 
 
 # ---------------- 도구 2: 리뷰 집계 ----------------
-def get_review_stats(date_from, date_to, shop=None, brand_id=298, *, region=None, shops=None, sentiment=None):
+def get_review_stats(date_from, date_to, shop=None, brand_id=298, *, region=None, shops=None,
+                     sentiment=None, exclude_sentiment=None, platform=None, rating=None,
+                     rating_min=None, rating_max=None, has_reply=None, category=None):
     targets = None
     if shop or shops is not None:
         targets = list(dict.fromkeys(([shop] if shop else []) + (shops or [])))
-    scope = {"region": region, "shops": (",".join(targets) or ",") if targets is not None else None}
+    scope = {"region": region, "shops": (",".join(targets) or ",") if targets is not None else None,
+             "sentiment": sentiment, "exclude_sentiment": exclude_sentiment, "platform": platform,
+             "rating": rating, "rating_min": rating_min, "rating_max": rating_max, "category": category,
+             "has_reply": str(has_reply).lower() if has_reply is not None else None}
     rows = [
         r for r in REVIEWS
         if date_from <= r["date"] <= date_to
         and (region is None or region == r["region"])
         and (targets is None or r["shop"] in targets)
         and (sentiment is None or r["sentiment"] == sentiment)
+        and (exclude_sentiment is None or r["sentiment"] != exclude_sentiment)
+        and (platform is None or r["platform"] == platform)
+        and (rating is None or r["rating"] == rating)
+        and (rating_min is None or (r["rating"] is not None and r["rating"] >= rating_min))
+        and (rating_max is None or (r["rating"] is not None and r["rating"] <= rating_max))
+        and (has_reply is None or r["has_reply"] is has_reply)
+        and (category is None or category in r["categories"])
     ]
     by_shop = defaultdict(list)
     for r in rows:
@@ -496,9 +508,11 @@ def get_review_stats(date_from, date_to, shop=None, brand_id=298, *, region=None
     # 등록되지 않은 매장명이 들어오면 후보를 함께 돌려줘서 AI 모드도 되물을 수 있게 한다.
     unknown_shops = [{"name": name, "candidates": shop_candidates(name)}
                      for name in (targets or []) if name not in SHOP_NAMES]
+    ratings = [row["rating"] for row in rows if row["rating"] is not None]
     return {"period": f"{date_from} ~ {date_to}", "total_reviews": len(rows), "worst_first": ranking,
+            "avg_rating": round(sum(ratings) / len(ratings), 2) if ratings else None, "rated_count": len(ratings),
             "unknown_shops": unknown_shops,
-            "filters": {"region": region, "shops": targets},
+            "filters": {**scope, "shops": targets, "has_reply": has_reply},
             "screen_path": path_for("review_by_shop", brand_id, start=date_from, end=date_to, **scope)}
 
 

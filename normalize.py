@@ -117,6 +117,29 @@ def has_filter(text):
     return None
 
 
+def review_filters(text):
+    """조회 도구가 지원하는 감정·플랫폼·별점·답글 조건을 추출한다."""
+    filters = {}
+    if re.search(r"부정\s*(?:아닌|제외)", text):
+        filters["exclude_sentiment"] = "부정"
+    elif sentiment := has_filter(text):
+        filters["sentiment"] = sentiment[0]
+    platform = re.search(r"(?:네이버|카카오(?:맵)?)(?=\s*(?:플레이스|리뷰|후기|부정|긍정|별점|에서|의|만|$))", text)
+    if platform:
+        filters["platform"] = "네이버" if platform.group() == "네이버" else "카카오맵"
+    rating = re.search(r"(?<![\d.])(?:별점\s*)?([1-5])\s*점\s*(이하|이상|(?=리뷰|후기)|$)", text)
+    if rating:
+        key = {"이하": "rating_max", "이상": "rating_min"}.get(rating.group(2), "rating")
+        filters[key] = int(rating.group(1))
+    elif re.search(r"별\s*(?:하나|한\s*개)", text):
+        filters["rating"] = 1
+    if re.search(r"답글\s*(?:안\s*단|안\s*달린|없는|미작성)", text):
+        filters["has_reply"] = False
+    if re.search(r"직원\s*응대\s*관련", text):
+        filters["category"] = "서비스"
+    return filters
+
+
 # 공통 메뉴 조각: 이 조각만으로 질문하면 특정 메뉴 지정이 아니라 종류 질문으로 본다.
 GENERIC_MENU_TERMS = ("라떼", "라테", "아메리카노", "프라페", "스무디", "에이드", "티", "주스")
 
