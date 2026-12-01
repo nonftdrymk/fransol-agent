@@ -17,6 +17,8 @@ import tools as T
 # fallback: 규칙이 이해하지 못한 질문만 AI에 묻는다 (기본) / always: 모든 질문을 AI가 먼저 이해한다
 LLM_ROUTE = os.environ.get("LLM_ROUTE", "fallback")
 MODE = "rule" if L.PROVIDER_NAME == "none" else "llm"
+# '어디서 봐?'와 같은 뜻으로 화면 사용법을 묻는 말 (띄어쓰기 없앤 기준)
+HOWTO_WORDS = ("보는법", "보는방법", "확인하는법", "확인하는방법", "확인방법", "조회하는법", "조회하는방법", "조회방법")
 UNSURE_PREFIXES = ("어떤 작업을 원하시는지", "질문을 이해하지 못했어요", "어떤 프랜솔 화면을 찾으시나요")
 
 
@@ -207,11 +209,11 @@ def _rule(msg, brand_id, role=T.DEFAULT_ROLE, intent=None):
     if intent:
         is_where, how = intent == "screen", "llm"
     elif query_vector is not None and E.MODEL_NAME == E.SROBERTA:
-        location_words = ("어디", "화면", "페이지", "위치", "링크", "메뉴경로", "사이드바", "확인하고싶", "보내려면")
+        location_words = ("어디", "화면", "페이지", "위치", "링크", "메뉴경로", "사이드바", "확인하고싶", "보내려면", *HOWTO_WORDS)
         is_where = any(word in n for word in location_words)
         intent, how = _sroberta_intent(msg, n, is_where, query_vector)
     else:
-        is_where = any(word in n for word in ("어디", "어떻게하", "메뉴", "화면", "하고싶", "하려면", "확인하고싶", "보고싶"))
+        is_where = any(word in n for word in ("어디", "어떻게하", "메뉴", "화면", "하고싶", "하려면", "확인하고싶", "보고싶", *HOWTO_WORDS))
         intent, how = _intent(msg, query_vector=query_vector, use_embedding=query_vector is not None)
     if how == "clarify":
         hit = T.search_docs(msg, "manual", brand_id, role=role, query_vector=query_vector, allow_uncertain_intent=True)
@@ -282,7 +284,7 @@ def _qsc_stat_answer(msg, region, brand_id):
     scope = f"{region} 매장" if region else "전체 매장"
     short = lambda d: f"{d.month}/{d.day}"
     period = f"{label.split('(')[0]}({short(d1)}~{short(d2)})" if d1 else label
-    note = f"\n\n로그인한 매장 정보가 없어 **{scope}** 기준이에요. 점검 데이터는 {st['data_from']}부터 있어요."
+    note = f"\n\n**{scope}** 기준이에요. 점검 데이터는 {st['data_from']}부터 있어요."
     link = "\n" + _link("QSC 대시보드 열기", st["screen_path"])
     if not st["count"]:
         return {"answer": f"**{period}** {scope} QSC 점검 기록이 없어요." + note + link, "mode": "rule"}
@@ -298,9 +300,24 @@ def _qsc_stat_answer(msg, region, brand_id):
             changes = list(latest.values())
         else:
             changes = st["changes"]
+        diff_of = lambda c: c["total"] - c["previous_total"] if c["previous_total"] is not None else 0
+        # '떨어진'은 떨어진 매장만, '오른'은 오른 매장만, '차이 큰'은 변화가 큰 순으로
+        direction = N.qsc_change_direction(msg)
+        if direction == "down":
+            changes = sorted((c for c in changes if diff_of(c) < 0), key=diff_of)
+        elif direction == "up":
+            changes = sorted((c for c in changes if diff_of(c) > 0), key=diff_of, reverse=True)
+        elif direction == "big":
+            changes = sorted(changes, key=lambda c: abs(diff_of(c)), reverse=True)
+        else:
+            changes = sorted(changes, key=diff_of)
         head = (f"**{scope}별 최근 점검**" if d1 is None else f"**{period}** {scope} 점검")
-        lines = [f"{head}의 지난 점검 대비 점수 변화예요 ({len(changes)}건)."]
-        for c in sorted(changes, key=lambda c: (c["total"] - (c["previous_total"] or c["total"]))):
+        label_of = {"down": "점수가 떨어진 매장", "up": "점수가 오른 매장", "big": "점수 변화가 큰 순"}
+        if direction in ("down", "up") and not changes:
+            return {"answer": f"{head}에서 {label_of[direction]}은 없어요." + note + link, "mode": "rule"}
+        what = f"{label_of[direction]}이에요" if direction else "지난 점검 대비 점수 변화예요"
+        lines = [f"{head} 기준 {what} ({len(changes)}건)."]
+        for c in changes:
             if c["previous_total"] is None:
                 lines.append(f"- **{c['shop']}** {c['total']}점 ({c['date']}, 이전 점검 없음)")
             else:

@@ -161,8 +161,20 @@ def review_filters(text):
 QSC_STAT_PATTERNS = [
     ("count", r"몇\s*(?:번|회|건)|횟수|건수"),
     ("average", r"평균"),
-    ("change", r"변화|추이|올랐|오른|내렸|떨어|달라졌|차이"),
+    ("change", r"변화|추이|올랐|오른|내렸|내려간|떨어|하락|상승|높아진|낮아진|달라졌|차이"),
 ]
+
+
+def qsc_change_direction(text):
+    """점수 변화 질문의 방향: 'down'(떨어진), 'up'(오른), 'big'(차이 큰), 없으면 None."""
+    t = text or ""
+    if re.search(r"떨어|내렸|내려간|하락|낮아진", t):
+        return "down"
+    if re.search(r"올랐|오른|상승|높아진", t):
+        return "up"
+    if re.search(r"차이\s*(?:가\s*)?(?:큰|많이)|크게\s*(?:변|바뀐)|많이\s*(?:변|바뀐)", t):
+        return "big"
+    return None
 
 
 def qsc_stat(text):
@@ -321,9 +333,15 @@ _TYPOS = (
 )
 
 
+# 초성으로 줄여 쓴 핵심 단어 (따로 떨어진 말일 때만): '라떼 ㄹㅅㅍ' → '라떼 레시피'
+_CHOSUNG_WORDS = {"ㄹㅅㅍ": "레시피", "ㅁㄴㅇ": "매뉴얼", "ㅁㄴㅇㄹ": "매뉴얼", "ㄹㅂ": "리뷰", "ㅎㄱ": "후기"}
+_CHOSUNG = re.compile(r"(?<![\u3131-\u318e])(" + "|".join(sorted(_CHOSUNG_WORDS, key=len, reverse=True)) + r")(?![\u3131-\u318e])")
+
+
 def fix_typos(text):
-    """'레시ㅣ' → '레시피', '메뉴얼' → '매뉴얼'. 고칠 것이 없으면 그대로 돌려준다."""
-    t = _STRAY_JAMO.sub("", text or "")
+    """'레시ㅣ' → '레시피', '메뉴얼' → '매뉴얼', 'ㄹㅅㅍ' → '레시피'. 고칠 것이 없으면 그대로 돌려준다."""
+    t = _CHOSUNG.sub(lambda m: _CHOSUNG_WORDS[m.group(1)], text or "")
+    t = _STRAY_JAMO.sub("", t)
     for pattern, word in _TYPOS:
         t = pattern.sub(word, t)
     return t.strip() if t.strip() else (text or "")
